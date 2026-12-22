@@ -213,10 +213,104 @@ def deployment_file_order(paths):
     return sorted(paths, key=sort_key)
 
 
+def split_sql_statements(sql):
+    statements = []
+    current = []
+    state = "normal"
+    i = 0
+    while i < len(sql):
+        char = sql[i]
+        following = sql[i:i + 2]
+
+        if state == "line_comment":
+            if char in "\r\n":
+                state = "normal"
+                current.append(char)
+            i += 1
+            continue
+        if state == "block_comment":
+            if following == "*/":
+                state = "normal"
+                i += 2
+            else:
+                i += 1
+            continue
+        if state == "single_quote":
+            current.append(char)
+            if char == "'" and i + 1 < len(sql) and sql[i + 1] == "'":
+                current.append(sql[i + 1])
+                i += 2
+                continue
+            if char == "'":
+                state = "normal"
+            i += 1
+            continue
+        if state == "double_quote":
+            current.append(char)
+            if char == '"' and i + 1 < len(sql) and sql[i + 1] == '"':
+                current.append(sql[i + 1])
+                i += 2
+                continue
+            if char == '"':
+                state = "normal"
+            i += 1
+            continue
+        if state == "dollar_quote":
+            current.append(char)
+            if following == "$$":
+                current.append("$")
+                state = "normal"
+                i += 2
+                continue
+            i += 1
+            continue
+
+        if following == "--":
+            state = "line_comment"
+            i += 2
+            continue
+        if following == "/*":
+            state = "block_comment"
+            i += 2
+            continue
+        if following == "$$":
+            current.append(following)
+            state = "dollar_quote"
+            i += 2
+            continue
+        if char == "'":
+            current.append(char)
+            state = "single_quote"
+            i += 1
+            continue
+        if char == '"':
+            current.append(char)
+            state = "double_quote"
+            i += 1
+            continue
+        if char == ";":
+            statement = "".join(current).strip()
+            if statement:
+                statements.append(statement)
+            current = []
+        else:
+            current.append(char)
+        i += 1
+
+    statement = "".join(current).strip()
+    if statement:
+        statements.append(statement)
+    return statements
+
+
 def execute_sql_text(connection, sql):
-    cursors = connection.execute_string(sql)
-    for statement_cursor in cursors:
-        statement_cursor.fetchall()
+    cursor = connection.cursor()
+    try:
+        for statement in split_sql_statements(sql):
+            cursor.execute(statement)
+            cursor.fetchall()
+    finally:
+        cursor.close()
 
 
 def deploy_files(execute):

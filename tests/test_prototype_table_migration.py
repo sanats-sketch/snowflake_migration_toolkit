@@ -120,30 +120,59 @@ class PrototypeTableMigrationTests(unittest.TestCase):
                 ["CUSTOMERS.sql", "ORDERS.sql", "ACTIVE_CUSTOMERS.sql"],
             )
 
-    def test_execute_sql_text_uses_connection_execute_string(self):
-        class FakeStatementCursor:
+    def test_split_sql_statements_ignores_empty_and_trailing_statements(self):
+        sql = """
+        -- extracted comment
+        USE DATABASE "DB";;
+        /* another comment */ USE SCHEMA "DB"."SCHEMA";;
+        CREATE TABLE T (VALUE VARCHAR DEFAULT 'a;b');;
+        """
+        self.assertEqual(
+            module.split_sql_statements(sql),
+            [
+                'USE DATABASE "DB"',
+                'USE SCHEMA "DB"."SCHEMA"',
+                "CREATE TABLE T (VALUE VARCHAR DEFAULT 'a;b')",
+            ],
+        )
+
+    def test_execute_sql_text_executes_statements_in_order(self):
+        class FakeCursor:
             def __init__(self):
-                self.fetchall_called = False
+                self.statements = []
+                self.fetchall_called = []
+                self.closed = False
+
+            def execute(self, statement):
+                self.statements.append(statement)
 
             def fetchall(self):
-                self.fetchall_called = True
-                return []
+                self.fetchall_called.append(len(self.statements))
 
-        statement_cursors = [FakeStatementCursor(), FakeStatementCursor()]
+            def close(self):
+                self.closed = True
 
         class FakeConnection:
             def __init__(self):
-                self.sql = None
+                self.cursor_instance = FakeCursor()
 
-            def execute_string(self, sql):
-                self.sql = sql
-                return statement_cursors
+            def cursor(self):
+                return self.cursor_instance
 
         connection = FakeConnection()
-        sql = 'USE DATABASE "DB"; USE SCHEMA "DB"."SCHEMA"; CREATE TABLE T (ID NUMBER);'
-        module.execute_sql_text(connection, sql)
-        self.assertEqual(connection.sql, sql)
-        self.assertTrue(all(cursor.fetchall_called for cursor in statement_cursors))
+        module.execute_sql_text(
+            connection,
+            'USE DATABASE "DB"; USE SCHEMA "DB"."SCHEMA"; CREATE VIEW V AS SELECT 1;;',
+        )
+        self.assertEqual(
+            connection.cursor_instance.statements,
+            [
+                'USE DATABASE "DB"',
+                'USE SCHEMA "DB"."SCHEMA"',
+                "CREATE VIEW V AS SELECT 1",
+            ],
+        )
+        self.assertTrue(connection.cursor_instance.closed)
 
 
 if __name__ == "__main__":
