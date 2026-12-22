@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import unittest
 
 
@@ -11,6 +12,31 @@ spec.loader.exec_module(module)
 
 
 class PrototypeTableMigrationTests(unittest.TestCase):
+    def test_workflow_default_and_configurable_table_input(self):
+        workflow = (
+            REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "5_prototype_table_migration.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'description: "Extract/verify: 1-3 existing comma-separated Source table names"',
+            workflow,
+        )
+        self.assertIn(
+            'default: "CUSTOMERS, ORDERS, ACTIVE_CUSTOMERS"',
+            workflow,
+        )
+        self.assertRegex(
+            workflow,
+            re.compile(
+                r"tables:\s*\n"
+                r'\s+description: "Extract/verify: 1-3 existing comma-separated Source table names"\s*\n'
+                r"\s+required: true\s*\n"
+                r'\s+default: "CUSTOMERS, ORDERS, ACTIVE_CUSTOMERS"',
+            ),
+        )
+
     def test_parse_table_list_limit_and_validation(self):
         self.assertEqual(
             module.parse_table_list("TABLE_A, TABLE_B"),
