@@ -1,5 +1,7 @@
 # **❄️  Snowflake Migration Toolkit ❄️**
 
+For the simple table-only learning prototype, see [PROTOTYPE_README.md](PROTOTYPE_README.md).
+
 ### ***Automated "Lift-and-Shift" for Agile Data Engineering***
 
 ## **1\. What is this Project?**

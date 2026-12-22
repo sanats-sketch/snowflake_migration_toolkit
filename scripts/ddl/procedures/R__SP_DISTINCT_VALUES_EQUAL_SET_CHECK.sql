@@ -235,7 +235,7 @@ BEGIN
     v_status_code := CASE WHEN v_is_success THEN v_success_code ELSE v_failed_code END;
     
     -- Prepare detailed results JSON
-    v_details_json := OBJECT_CONSTRUCT(
+    v_details_json := OBJECT_CONSTRUCT_KEEP_NULL(
         ''value_counts'', v_value_counts_arr
          );
 
@@ -254,13 +254,13 @@ BEGIN
     VALUES (:v_run_id, :v_check_config_id, :v_procedure_name, :v_step, CURRENT_TIMESTAMP(), ''STARTED'', ''Loading results'');
 
     IF (v_error_message IS NULL) THEN
-        LET details_json_str STRING := TO_VARCHAR(v_details_json);
-        
-        LET results_json_str STRING := ''{'' ||
-            ''"observed_value": '' || COALESCE(v_observed_value::STRING, ''null'') || '','' ||
-            ''"details": '' || COALESCE(details_json_str, ''null'') ||
-            ''"failed_records_table": "N/A (Column Aggregate Check)"'' ||
-        ''}'';
+        LET details_json_str STRING := TO_JSON(v_details_json);
+
+        LET results_json_str STRING := TO_JSON(OBJECT_CONSTRUCT_KEEP_NULL(
+            ''observed_value'', v_observed_value,
+            ''details'', v_details_json,
+            ''failed_records_table'', ''N/A (Column Aggregate Check)''
+        ));
         
         BEGIN
         v_sql := ''INSERT INTO "'' || v_dq_db_name || ''"."'' || v_dq_schema_name || ''".DQ_RULE_RESULTS (

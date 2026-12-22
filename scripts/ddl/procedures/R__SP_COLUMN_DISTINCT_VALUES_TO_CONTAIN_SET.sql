@@ -146,6 +146,11 @@ BEGIN
             v_status_code := v_execution_error;
             UPDATE DQ_RULE_AUDIT_LOG SET END_TIMESTAMP = CURRENT_TIMESTAMP(), STATUS = ''FAILED'', ERROR_MESSAGE = :v_error_message WHERE DATASET_RUN_ID = :v_run_id AND RULE_CONFIG_ID = :v_check_config_id AND STEP_NAME = :v_step;
             RETURN v_status_code;
+        ELSEIF (UPPER(v_dataset_type) != ''TABLE'' AND UPPER(v_dataset_type) != ''QUERY'') THEN
+            v_error_message := ''Invalid value for DATASET_TYPE. Must be ''''TABLE'''' or ''''QUERY''''.'';
+            v_status_code := v_execution_error;
+            UPDATE DQ_RULE_AUDIT_LOG SET END_TIMESTAMP = CURRENT_TIMESTAMP(), STATUS = ''FAILED'', ERROR_MESSAGE = :v_error_message WHERE DATASET_RUN_ID = :v_run_id AND RULE_CONFIG_ID = :v_check_config_id AND STEP_NAME = :v_step;
+            RETURN v_status_code;
         END IF;
 
         -- Define the source for the query (v_from_clause)
@@ -231,14 +236,14 @@ BEGIN
     v_extra_arr := COALESCE(v_extra_arr, ARRAY_CONSTRUCT());
     
     -- Success only if the extra array is empty (Observed set is contained by Expected set)
-    v_is_success := (ARRAY_SIZE(v_missing_arr) = 0); 
+    v_is_success := (ARRAY_SIZE(v_extra_arr) = 0);
 
     v_status_code := CASE WHEN v_is_success THEN v_success_code ELSE v_failed_code END;
     
     -- Prepare detailed results JSON
-    v_details_json := OBJECT_CONSTRUCT(
+    v_details_json := OBJECT_CONSTRUCT_KEEP_NULL(
         ''value_counts'', v_value_counts_arr,
-        ''mismatched'', OBJECT_CONSTRUCT(
+        ''mismatched'', OBJECT_CONSTRUCT_KEEP_NULL(
             ''missing'', v_missing_arr,
             ''extra'', v_extra_arr
         )
@@ -259,13 +264,13 @@ BEGIN
     VALUES (:v_run_id, :v_check_config_id, :v_procedure_name, :v_step, CURRENT_TIMESTAMP(), ''STARTED'', ''Loading results'');
 
     IF (v_error_message IS NULL) THEN
-        LET details_json_str STRING := TO_VARCHAR(v_details_json);
-        
-        LET results_json_str STRING := ''{'' ||
-            ''"observed_value": '' || COALESCE(v_observed_value::STRING, ''null'') || '','' ||
-            ''"details": '' || COALESCE(details_json_str, ''null'') ||
-            ''"failed_records_table": "N/A (Column Aggregate Check)"'' ||
-        ''}'';
+        LET details_json_str STRING := TO_JSON(v_details_json);
+
+        LET results_json_str STRING := TO_JSON(OBJECT_CONSTRUCT_KEEP_NULL(
+            ''observed_value'', v_observed_value,
+            ''details'', v_details_json,
+            ''failed_records_table'', ''N/A (Column Aggregate Check)''
+        ));
         
         BEGIN
         v_sql := ''INSERT INTO "'' || v_dq_db_name || ''"."'' || v_dq_schema_name || ''".DQ_RULE_RESULTS (

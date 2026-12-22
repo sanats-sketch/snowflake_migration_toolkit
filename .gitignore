@@ -16,3 +16,6 @@ venv/
 # IDE settings
 .vscode/
 .idea/
+
+.venv310/
+copilot_full_diff.txt

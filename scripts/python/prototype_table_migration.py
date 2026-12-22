@@ -1,0 +1,246 @@
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+import snowflake.connector
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT_DIR = REPO_ROOT / "prototype_ddl"
+SAMPLE_DIR = REPO_ROOT / "prototype_ddl" / "samples"
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
+
+
+def quote_identifier(value):
+    if not isinstance(value, str) or not IDENTIFIER_RE.fullmatch(value):
+        raise ValueError(f"Invalid Snowflake identifier: {value}")
+    return f'"{value.replace(chr(34), chr(34) * 2)}"'
+
+
+def require_env(prefix):
+    names = (
+        "ACCOUNT",
+        "USER",
+        "PASSWORD",
+        "ROLE",
+        "WAREHOUSE",
+        "DATABASE",
+        "SCHEMA",
+    )
+    result = {}
+    for name in names:
+        key = f"{prefix}_{name}"
+        value = os.getenv(key)
+        if not value:
+            raise ValueError(f"Missing required environment variable: {key}")
+        result[name.lower()] = value
+    return result
+
+
+def connect(config):
+    return snowflake.connector.connect(
+        user=config["user"],
+        password=config["password"],
+        account=config["account"],
+        warehouse=config["warehouse"],
+        database=config["database"],
+        schema=config["schema"],
+        role=config["role"],
+    )
+
+
+def normalize(value):
+    return re.sub(r"\s+", "", str(value or "")).upper()
+
+
+def verify_account(conn, expected_account):
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT CURRENT_ACCOUNT(), COALESCE(CURRENT_ACCOUNT_NAME(), ''),
+               COALESCE(CURRENT_ORGANIZATION_NAME(), ''),
+               COALESCE(CURRENT_REGION(), '')
+        """
+    )
+    locator, account_name, organization, region = cur.fetchone()
+    locator = normalize(locator)
+    account_name = normalize(account_name)
+    organization = normalize(organization)
+    region = normalize(region)
+    org_account = f"{organization}-{account_name}" if organization and account_name else ""
+    locator_region = f"{locator}.{region}" if locator and region else locator
+    expected = normalize(expected_account)
+    if expected not in {org_account, locator, locator_region}:
+        raise ValueError(
+            f"Connected account mismatch: expected {expected}, found {org_account or locator}"
+        )
+
+
+def clean_extracted_ddl(ddl, source_database, source_schema):
+    cleaned = ddl.strip()
+    cleaned = re.sub(
+        rf'(?i)(?:\"?{re.escape(source_database)}\"?\.|'
+        rf'\"?{re.escape(source_schema)}\"?\.)',
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)\bCREATE\s+OR\s+REPLACE\s+TABLE\b",
+        "CREATE TABLE IF NOT EXISTS",
+        cleaned,
+        count=1,
+    )
+    cleaned = re.sub(
+        r"(?i)\bCREATE\s+TABLE\b(?!\s+IF\s+NOT\s+EXISTS)",
+        "CREATE TABLE IF NOT EXISTS",
+        cleaned,
+        count=1,
+    )
+    return cleaned
+
+
+def parse_table_list(value):
+    tables = [item.strip() for item in value.split(",") if item.strip()]
+    if not 1 <= len(tables) <= 3:
+        raise ValueError("Provide between 1 and 3 table names.")
+    for table in tables:
+        if not IDENTIFIER_RE.fullmatch(table):
+            raise ValueError(f"Invalid table name: {table}")
+    if len(set(t.upper() for t in tables)) != len(tables):
+        raise ValueError("Table names must be unique.")
+    return tables
+
+
+def extract_tables(table_names):
+    config = require_env("SOURCE")
+    quote_identifier(config["database"])
+    quote_identifier(config["schema"])
+    conn = connect(config)
+    try:
+        verify_account(conn, config["account"])
+        cur = conn.cursor()
+        cur.execute(
+            f"USE SCHEMA {quote_identifier(config['database'])}.{quote_identifier(config['schema'])}"
+        )
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        generated = []
+        for table in table_names:
+            cur.execute("SELECT GET_DDL('TABLE', %s)", (f'"{table}"',))
+            row = cur.fetchone()
+            if not row or not row[0]:
+                raise ValueError(f"Source table not found or DDL unavailable: {table}")
+            ddl = clean_extracted_ddl(row[0], config["database"], config["schema"])
+            content = (
+                "USE DATABASE {{ snowflake_database }};\n"
+                "USE SCHEMA {{ snowflake_schema }};\n\n"
+                f"{ddl.rstrip()};\n"
+            )
+            path = OUTPUT_DIR / f"{table.upper()}.sql"
+            path.write_text(content, encoding="utf-8")
+            generated.append(path)
+            print(f"Generated {path.relative_to(REPO_ROOT)}")
+        return generated
+    finally:
+        conn.close()
+
+
+def render_sql(path, database, schema):
+    sql = path.read_text(encoding="utf-8")
+    sql = sql.replace("{{ snowflake_database }}", quote_identifier(database))
+    sql = sql.replace("{{ snowflake_schema }}", quote_identifier(schema))
+    return sql
+
+
+def deploy_files(execute):
+    config = require_env("TARGET")
+    quote_identifier(config["database"])
+    quote_identifier(config["schema"])
+    sql_files = sorted(
+        path for path in OUTPUT_DIR.glob("*.sql")
+        if path.is_file()
+    )
+    if not sql_files:
+        raise ValueError(f"No prototype SQL files found in {OUTPUT_DIR}")
+    for path in sql_files:
+        sql = render_sql(path, config["database"], config["schema"])
+        print(f"{'[EXECUTE]' if execute else '[DRY-RUN]'} {path.relative_to(REPO_ROOT)}")
+        print(sql)
+    if not execute:
+        return
+    conn = connect(config)
+    try:
+        verify_account(conn, config["account"])
+        cur = conn.cursor()
+        cur.execute(f"USE DATABASE {quote_identifier(config['database'])}")
+        cur.execute(f"USE SCHEMA {quote_identifier(config['database'])}.{quote_identifier(config['schema'])}")
+        for path in sql_files:
+            sql = render_sql(path, config["database"], config["schema"])
+            cursors = cur.execute_string(sql)
+            for statement_cursor in cursors:
+                statement_cursor.fetchall()
+            print(f"Executed {path.relative_to(REPO_ROOT)}")
+    finally:
+        conn.close()
+
+
+def verify_tables(table_names):
+    config = require_env("TARGET")
+    quote_identifier(config["database"])
+    quote_identifier(config["schema"])
+    conn = connect(config)
+    try:
+        verify_account(conn, config["account"])
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT TABLE_NAME
+            FROM INFORMATION_SCHEMA.TABLES
+            WHERE TABLE_CATALOG = %s AND TABLE_SCHEMA = %s
+            """,
+            (config["database"].upper(), config["schema"].upper()),
+        )
+        existing = {row[0].upper() for row in cur.fetchall()}
+        failed = []
+        for table in table_names:
+            if table.upper() in existing:
+                print(f"PASS {table}")
+            else:
+                print(f"FAIL {table}")
+                failed.append(table)
+        if failed:
+            raise ValueError("Missing expected target tables: " + ", ".join(failed))
+    finally:
+        conn.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Simple prototype table migration")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    extract = subparsers.add_parser("extract")
+    extract.add_argument("--tables", required=True)
+
+    deploy = subparsers.add_parser("deploy")
+    deploy.add_argument("--execute", action="store_true")
+
+    verify = subparsers.add_parser("verify")
+    verify.add_argument("--tables", required=True)
+
+    args = parser.parse_args()
+    try:
+        if args.command == "extract":
+            extract_tables(parse_table_list(args.tables))
+        elif args.command == "deploy":
+            deploy_files(args.execute)
+        elif args.command == "verify":
+            verify_tables(parse_table_list(args.tables))
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

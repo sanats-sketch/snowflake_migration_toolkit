@@ -235,18 +235,17 @@ BEGIN
     v_step := ''INSERT_DQ_RESULTS_TABLE'';
     INSERT INTO DQ_RULE_AUDIT_LOG (DATASET_RUN_ID, RULE_CONFIG_ID, PROCEDURE_NAME, STEP_NAME, START_TIMESTAMP, STATUS, LOG_MESSAGE)
     VALUES (:v_run_id, :v_check_config_id, :v_procedure_name, :v_step, CURRENT_TIMESTAMP(), ''STARTED'', ''Loading results'');
-    IF (v_error_message IS NULL) THEN
-        -- DETAILS JSON - only includes the required expected value
-        LET details_json_str STRING := ''{'' ||
+    -- DETAILS JSON - only includes the required expected value
+    LET details_json_str STRING := ''{'' ||
              ''"expected_value": '' || COALESCE(v_expected_value::STRING, ''null'') ||
         ''}'' ;
 
-        -- RESULTS JSON - only includes the observed value for GE compatibility
-        LET results_json_str STRING := ''{'' ||
+    -- RESULTS JSON - only includes the observed value for GE compatibility
+    LET results_json_str STRING := ''{'' ||
              ''"observed_value": '' || COALESCE(v_observed_value::STRING, ''null'') || ''
         }'';
 
-        v_sql := ''INSERT INTO "'' || v_dq_db_name || ''"."'' || v_dq_schema_name || ''".DQ_RULE_RESULTS (
+    v_sql := ''INSERT INTO "'' || v_dq_db_name || ''"."'' || v_dq_schema_name || ''".DQ_RULE_RESULTS (
                 BATCH_ID, DATASET_RUN_ID, DATASET_ID, RULE_CONFIG_ID, EXPECTATION_ID, RUN_NAME, RUN_TIMESTAMP, DATASET_NAME,
                 EXPECTATION_CONFIG, IS_SUCCESS, RESULTS, EXPECTATION_NAME, DETAILS, ELEMENT_COUNT, MISSING_COUNT, MISSING_PERCENT,
                 OBSERVED_VALUE, PARTIAL_UNEXPECTED_COUNTS, PARTIAL_UNEXPECTED_INDEX_LIST, PARTIAL_UNEXPECTED_LIST, UNEXPECTED_COUNT,
@@ -267,16 +266,15 @@ BEGIN
                 0 || '', '' ||
                 0 || '', '' ||
                 0 || '', NULL::VARIANT, NULL::VARIANT, CURRENT_USER(), CURRENT_SESSION(), NULL::VARIANT '';
-        BEGIN
-            EXECUTE IMMEDIATE v_sql;
-        EXCEPTION
-            WHEN OTHER THEN
-                v_error_message := ''Failed to insert into DQ_RULE_RESULTS: '' || SQLERRM;
-                v_status_code := v_execution_error;
-                UPDATE DQ_RULE_AUDIT_LOG SET END_TIMESTAMP = CURRENT_TIMESTAMP(), STATUS = ''FAILED'', ERROR_MESSAGE = :v_error_message WHERE DATASET_RUN_ID = :v_run_id AND RULE_CONFIG_ID = :v_check_config_id AND STEP_NAME = :v_step;
-                RETURN v_status_code;
-        END;
-    END IF;
+    BEGIN
+        EXECUTE IMMEDIATE v_sql;
+    EXCEPTION
+        WHEN OTHER THEN
+            v_error_message := ''Failed to insert into DQ_RULE_RESULTS: '' || SQLERRM;
+            v_status_code := v_execution_error;
+            UPDATE DQ_RULE_AUDIT_LOG SET END_TIMESTAMP = CURRENT_TIMESTAMP(), STATUS = ''FAILED'', ERROR_MESSAGE = :v_error_message WHERE DATASET_RUN_ID = :v_run_id AND RULE_CONFIG_ID = :v_check_config_id AND STEP_NAME = :v_step;
+            RETURN v_status_code;
+    END;
     UPDATE DQ_RULE_AUDIT_LOG SET END_TIMESTAMP = CURRENT_TIMESTAMP(), STATUS = ''COMPLETED'', LOG_MESSAGE = ''Results is loaded'' WHERE DATASET_RUN_ID = :v_run_id AND RULE_CONFIG_ID = :v_check_config_id AND STEP_NAME = :v_step;
     RETURN v_status_code;
 EXCEPTION

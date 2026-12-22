@@ -1,9 +1,12 @@
+
 name: 3. Deploy DDL
+
 on: workflow_dispatch
 
 jobs:
   deploy-ddl:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v3
 
@@ -11,69 +14,171 @@ jobs:
         uses: actions/setup-python@v4
         with:
           python-version: '3.10'
-          
+
       - name: Install Schemachange
-        run: pip install schemachange snowflake-connector-python
-
-      # --------------------------------------------------------
-      # ✅ NEW STEP: CREATE DB & SCHEMA IF MISSING
-      # --------------------------------------------------------
-      - name: Bootstrap Target Database
         env:
-          SNOWFLAKE_USER: ${{ vars.TARGET_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.TARGET_PASSWORD }}
-          SNOWFLAKE_ACCOUNT: ${{ vars.TARGET_ACCOUNT }}
-          SNOWFLAKE_ROLE: ${{ vars.TARGET_ROLE }}
-          SNOWFLAKE_WAREHOUSE: ${{ vars.TARGET_WAREHOUSE }}
-          # These pull the names 'DQ_FRAMEWORK_TEST' and 'METADATA_TEST'
-          TARGET_DB: ${{ vars.TARGET_DATABASE }}
-          TARGET_SCHEMA: ${{ vars.TARGET_SCHEMA }}
+          SCHEMACHANGE_VERSION: "4.0.1"
         run: |
-          python -c "
-          import snowflake.connector
-          import os
-          
-          print('🔌 Connecting to Snowflake to bootstrap environment...')
-          conn = snowflake.connector.connect(
-              user=os.environ['SNOWFLAKE_USER'],
-              password=os.environ['SNOWFLAKE_PASSWORD'],
-              account=os.environ['SNOWFLAKE_ACCOUNT'],
-              role=os.environ['SNOWFLAKE_ROLE'],
-              warehouse=os.environ['SNOWFLAKE_WAREHOUSE']
-          )
-          
-          db = os.environ['TARGET_DB']
-          schema = os.environ['TARGET_SCHEMA']
-          
-          print(f'🔨 Ensuring Database exists: {db}')
-          conn.cursor().execute(f'CREATE DATABASE IF NOT EXISTS {db}')
-          
-          print(f'🔨 Ensuring Schema exists: {db}.{schema}')
-          conn.cursor().execute(f'CREATE SCHEMA IF NOT EXISTS {db}.{schema}')
-          
-          print('✅ Bootstrap complete.')
-          conn.close()
-          "
+          set -euo pipefail
+          python -m pip install "schemachange==${SCHEMACHANGE_VERSION}" snowflake-connector-python
+          schemachange --version
+          schemachange --help | grep -E -- '--dry-run|--vars|--create-change-history-table'
 
-      # --------------------------------------------------------
-      # EXISTING STEP: RUN SCHEMACHANGE
-      # --------------------------------------------------------
+      # Verify connection is Target and bootstrap DB/schema
+      - name: Bootstrap and Verify Target
+        env:
+          SNOWFLAKE_USER: ${{ vars.TARGET_USER_1 }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.TARGET_PASSWORD }}
+          SNOWFLAKE_ACCOUNT: ${{ vars.TARGET_ACCOUNT_1 }}
+          SNOWFLAKE_ROLE: ${{ vars.TARGET_ROLE_1 }}
+          SNOWFLAKE_WAREHOUSE: ${{ vars.TARGET_WAREHOUSE_1 }}
+          TARGET_DB: ${{ vars.TARGET_DATABASE_1 }}
+          TARGET_SCHEMA: ${{ vars.TARGET_SCHEMA_1 }}
+        run: |
+          set -euo pipefail
+
+          python <<'PY'
+          import os
+          import re
+          import snowflake.connector
+
+          required = [
+              "SNOWFLAKE_USER",
+              "SNOWFLAKE_PASSWORD",
+              "SNOWFLAKE_ACCOUNT",
+              "SNOWFLAKE_ROLE",
+              "SNOWFLAKE_WAREHOUSE",
+              "TARGET_DB",
+              "TARGET_SCHEMA",
+          ]
+
+          for key in required:
+              if not os.environ.get(key):
+                  raise RuntimeError(f"Missing required environment variable: {key}")
+
+          expected_account = os.environ["SNOWFLAKE_ACCOUNT"].upper()
+
+          conn = snowflake.connector.connect(
+              user=os.environ["SNOWFLAKE_USER"],
+              password=os.environ["SNOWFLAKE_PASSWORD"],
+              account=os.environ["SNOWFLAKE_ACCOUNT"],
+              role=os.environ["SNOWFLAKE_ROLE"],
+              warehouse=os.environ["SNOWFLAKE_WAREHOUSE"],
+          )
+
+          try:
+              cur = conn.cursor()
+
+              cur.execute("""
+                  SELECT
+                      CURRENT_ACCOUNT(),
+                      COALESCE(CURRENT_ACCOUNT_NAME(), ''),
+                      COALESCE(CURRENT_ORGANIZATION_NAME(), ''),
+                      COALESCE(CURRENT_REGION(), '')
+              """)
+
+              account_locator, account_name, organization, region = cur.fetchone()
+              normalized = lambda value: re.sub(r"\s+", "", str(value or "")).upper()
+              account_locator = normalized(account_locator)
+              account_name = normalized(account_name)
+              organization = normalized(organization)
+              region = normalized(region)
+              org_account = f"{organization}-{account_name}" if organization and account_name else ""
+              locator_region = f"{account_locator}.{region}" if account_locator and region else account_locator
+
+              print(f"Expected Target: {expected_account}")
+              print(f"Connected Account: {org_account or account_locator}")
+
+              if expected_account not in {org_account, account_locator, locator_region}:
+                  raise RuntimeError(
+                      "Account mismatch! Stopping migration to protect the wrong account."
+                  )
+
+              db = os.environ["TARGET_DB"]
+              schema = os.environ["TARGET_SCHEMA"]
+
+              # Restrict identifiers to ordinary Snowflake names
+              if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", db):
+                  raise RuntimeError("Invalid database identifier")
+
+              if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", schema):
+                  raise RuntimeError("Invalid schema identifier")
+
+              quoted_db = '"' + db.replace('"', '""') + '"'
+              quoted_schema = '"' + schema.replace('"', '""') + '"'
+
+              print(f"Verified Target. Ensuring database exists: {db}")
+              cur.execute(f"CREATE DATABASE IF NOT EXISTS {quoted_db}")
+
+              print(f"Ensuring schema exists: {db}.{schema}")
+              cur.execute(f"CREATE SCHEMA IF NOT EXISTS {quoted_db}.{quoted_schema}")
+
+              print("Target verification and bootstrap completed.")
+
+          finally:
+              conn.close()
+          PY
+
+      # Dry-run validates Schemachange processing, but does not compile or execute
+      # all stored-procedure bodies or guarantee target SQL runtime compatibility.
+      - name: Validate DDL with Schemachange dry run
+        env:
+          SNOWFLAKE_PASSWORD: ${{ secrets.TARGET_PASSWORD }}
+          SNOWFLAKE_ACCOUNT: ${{ vars.TARGET_ACCOUNT_1 }}
+          SNOWFLAKE_USER: ${{ vars.TARGET_USER_1 }}
+          SNOWFLAKE_ROLE: ${{ vars.TARGET_ROLE_1 }}
+          SNOWFLAKE_WAREHOUSE: ${{ vars.TARGET_WAREHOUSE_1 }}
+          SNOWFLAKE_DATABASE: ${{ vars.TARGET_DATABASE_1 }}
+          SNOWFLAKE_SCHEMA: ${{ vars.TARGET_SCHEMA_1 }}
+        run: |
+          set -euo pipefail
+
+          for name in SNOWFLAKE_PASSWORD SNOWFLAKE_ACCOUNT SNOWFLAKE_USER SNOWFLAKE_ROLE SNOWFLAKE_WAREHOUSE SNOWFLAKE_DATABASE SNOWFLAKE_SCHEMA; do
+            value="$(printenv "$name" || true)"
+            if [ -z "$value" ]; then
+              echo "Missing required environment variable: $name" >&2
+              exit 1
+            fi
+          done
+
+          schemachange -f scripts/ddl \
+            -a "$SNOWFLAKE_ACCOUNT" \
+            -u "$SNOWFLAKE_USER" \
+            -r "$SNOWFLAKE_ROLE" \
+            -w "$SNOWFLAKE_WAREHOUSE" \
+            -d "$SNOWFLAKE_DATABASE" \
+            -c "$SNOWFLAKE_DATABASE.$SNOWFLAKE_SCHEMA.CHANGE_HISTORY" \
+            --create-change-history-table \
+            --dry-run \
+            --vars "{\"snowflake_database\": \"$SNOWFLAKE_DATABASE\", \"snowflake_schema\": \"$SNOWFLAKE_SCHEMA\"}"
+
+      # Deploy DDL through Schemachange
       - name: Deploy to Target
         env:
           SNOWFLAKE_PASSWORD: ${{ secrets.TARGET_PASSWORD }}
-          SNOWFLAKE_ACCOUNT: ${{ vars.TARGET_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ vars.TARGET_USER }}
-          SNOWFLAKE_ROLE: ${{ vars.TARGET_ROLE }}
-          SNOWFLAKE_WAREHOUSE: ${{ vars.TARGET_WAREHOUSE }}
-          SNOWFLAKE_DATABASE: ${{ vars.TARGET_DATABASE }}
-          SNOWFLAKE_SCHEMA: ${{ vars.TARGET_SCHEMA }}
+          SNOWFLAKE_ACCOUNT: ${{ vars.TARGET_ACCOUNT_1 }}
+          SNOWFLAKE_USER: ${{ vars.TARGET_USER_1 }}
+          SNOWFLAKE_ROLE: ${{ vars.TARGET_ROLE_1 }}
+          SNOWFLAKE_WAREHOUSE: ${{ vars.TARGET_WAREHOUSE_1 }}
+          SNOWFLAKE_DATABASE: ${{ vars.TARGET_DATABASE_1 }}
+          SNOWFLAKE_SCHEMA: ${{ vars.TARGET_SCHEMA_1 }}
         run: |
+          set -euo pipefail
+
+          for name in SNOWFLAKE_PASSWORD SNOWFLAKE_ACCOUNT SNOWFLAKE_USER SNOWFLAKE_ROLE SNOWFLAKE_WAREHOUSE SNOWFLAKE_DATABASE SNOWFLAKE_SCHEMA; do
+            value="$(printenv "$name" || true)"
+            if [ -z "$value" ]; then
+              echo "Missing required environment variable: $name" >&2
+              exit 1
+            fi
+          done
+
           schemachange -f scripts/ddl \
-            -a $SNOWFLAKE_ACCOUNT \
-            -u $SNOWFLAKE_USER \
-            -r $SNOWFLAKE_ROLE \
-            -w $SNOWFLAKE_WAREHOUSE \
-            -d $SNOWFLAKE_DATABASE \
-            -c $SNOWFLAKE_DATABASE.$SNOWFLAKE_SCHEMA.CHANGE_HISTORY \
+            -a "$SNOWFLAKE_ACCOUNT" \
+            -u "$SNOWFLAKE_USER" \
+            -r "$SNOWFLAKE_ROLE" \
+            -w "$SNOWFLAKE_WAREHOUSE" \
+            -d "$SNOWFLAKE_DATABASE" \
+            -c "$SNOWFLAKE_DATABASE.$SNOWFLAKE_SCHEMA.CHANGE_HISTORY" \
             --create-change-history-table \
             --vars "{\"snowflake_database\": \"$SNOWFLAKE_DATABASE\", \"snowflake_schema\": \"$SNOWFLAKE_SCHEMA\"}"
