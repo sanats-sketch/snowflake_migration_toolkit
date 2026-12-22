@@ -213,6 +213,12 @@ def deployment_file_order(paths):
     return sorted(paths, key=sort_key)
 
 
+def execute_sql_text(connection, sql):
+    cursors = connection.execute_string(sql)
+    for statement_cursor in cursors:
+        statement_cursor.fetchall()
+
+
 def deploy_files(execute):
     config = require_env("TARGET")
     quote_identifier(config["database"])
@@ -236,9 +242,7 @@ def deploy_files(execute):
         cur.execute(f"USE SCHEMA {quote_identifier(config['database'])}.{quote_identifier(config['schema'])}")
         for path in sql_files:
             sql = render_sql(path, config["database"], config["schema"])
-            cursors = cur.execute_string(sql)
-            for statement_cursor in cursors:
-                statement_cursor.fetchall()
+            execute_sql_text(conn, sql)
             print(f"Executed {path.relative_to(REPO_ROOT)}")
     finally:
         conn.close()

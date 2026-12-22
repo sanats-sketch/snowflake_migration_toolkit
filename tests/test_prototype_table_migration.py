@@ -120,6 +120,31 @@ class PrototypeTableMigrationTests(unittest.TestCase):
                 ["CUSTOMERS.sql", "ORDERS.sql", "ACTIVE_CUSTOMERS.sql"],
             )
 
+    def test_execute_sql_text_uses_connection_execute_string(self):
+        class FakeStatementCursor:
+            def __init__(self):
+                self.fetchall_called = False
+
+            def fetchall(self):
+                self.fetchall_called = True
+                return []
+
+        statement_cursors = [FakeStatementCursor(), FakeStatementCursor()]
+
+        class FakeConnection:
+            def __init__(self):
+                self.sql = None
+
+            def execute_string(self, sql):
+                self.sql = sql
+                return statement_cursors
+
+        connection = FakeConnection()
+        sql = 'USE DATABASE "DB"; USE SCHEMA "DB"."SCHEMA"; CREATE TABLE T (ID NUMBER);'
+        module.execute_sql_text(connection, sql)
+        self.assertEqual(connection.sql, sql)
+        self.assertTrue(all(cursor.fetchall_called for cursor in statement_cursors))
+
 
 if __name__ == "__main__":
     unittest.main()
