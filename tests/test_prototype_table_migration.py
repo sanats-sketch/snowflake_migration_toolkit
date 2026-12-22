@@ -11,8 +11,138 @@ spec = importlib.util.spec_from_file_location("prototype_table_migration", SCRIP
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
+DATA_SCRIPT = REPO_ROOT / "scripts" / "python" / "migrate_prototype_data.py"
+data_spec = importlib.util.spec_from_file_location(
+    "migrate_prototype_data",
+    DATA_SCRIPT,
+)
+data_module = importlib.util.module_from_spec(data_spec)
+data_spec.loader.exec_module(data_module)
+
 
 class PrototypeTableMigrationTests(unittest.TestCase):
+    def test_data_migration_workflow_is_manual_and_has_review_mode(self):
+        workflow = (
+            REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "6_prototype_data_migration.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("- dry-run", workflow)
+        self.assertIn("- execute", workflow)
+        self.assertIn("migrate_prototype_data.py --execute", workflow)
+        self.assertNotIn("push:", workflow)
+
+    def test_data_migration_tables_use_explicit_columns(self):
+        self.assertEqual(
+            data_module.TABLE_COLUMNS["CUSTOMERS"],
+            [
+                "CUSTOMER_ID",
+                "FIRST_NAME",
+                "LAST_NAME",
+                "EMAIL",
+                "AGE",
+                "CITY",
+                "SALARY",
+                "IS_ACTIVE",
+                "JOINING_DATE",
+            ],
+        )
+        self.assertEqual(
+            data_module.TABLE_COLUMNS["ORDERS"],
+            [
+                "ORDER_ID",
+                "CUSTOMER_ID",
+                "ORDER_DATE",
+                "ORDER_AMOUNT",
+                "ORDER_STATUS",
+            ],
+        )
+
+    def test_source_fetch_sql_is_read_only(self):
+        class FakeCursor:
+            def __init__(self):
+                self.statements = []
+                self.closed = False
+
+            def execute(self, statement):
+                self.statements.append(statement)
+
+            def fetchall(self):
+                return [("source-row",)]
+
+            def close(self):
+                self.closed = True
+
+        class FakeConnection:
+            def __init__(self):
+                self.cursor_instance = FakeCursor()
+
+            def cursor(self):
+                return self.cursor_instance
+
+        connection = FakeConnection()
+        rows = data_module.fetch_source_rows(
+            connection,
+            "SOURCE_DB",
+            "SOURCE_SCHEMA",
+            "CUSTOMERS",
+            ["CUSTOMER_ID"],
+        )
+
+        self.assertEqual(rows, [("source-row",)])
+        self.assertEqual(len(connection.cursor_instance.statements), 1)
+        source_sql = connection.cursor_instance.statements[0].upper()
+        self.assertRegex(source_sql, r"^\s*SELECT\b")
+        self.assertNotRegex(
+            source_sql,
+            r"\b(INSERT|UPDATE|DELETE|TRUNCATE|DROP|ALTER|MERGE)\b",
+        )
+
+    def test_target_migration_has_no_truncate(self):
+        script_sql = DATA_SCRIPT.read_text(encoding="utf-8").upper()
+        self.assertNotRegex(script_sql, r"\bTRUNCATE\s+(TABLE\s+)?")
+
+    def test_target_full_refresh_uses_transaction(self):
+        class FakeCursor:
+            def __init__(self):
+                self.statements = []
+                self.executemany_calls = []
+                self.closed = False
+
+            def execute(self, statement):
+                self.statements.append(statement)
+
+            def executemany(self, statement, rows):
+                self.executemany_calls.append((statement, rows))
+
+            def close(self):
+                self.closed = True
+
+        class FakeConnection:
+            def __init__(self):
+                self.cursor_instance = FakeCursor()
+
+            def cursor(self):
+                return self.cursor_instance
+
+        connection = FakeConnection()
+        data_module.insert_target_rows(
+            connection,
+            "TARGET_DB",
+            "TARGET_SCHEMA",
+            "CUSTOMERS",
+            ["CUSTOMER_ID"],
+            [(1,), (2,)],
+        )
+
+        statements = connection.cursor_instance.statements
+        self.assertEqual(statements[0], "BEGIN")
+        self.assertIn("DELETE FROM", statements[1])
+        self.assertEqual(statements[-1], "COMMIT")
+        self.assertEqual(len(connection.cursor_instance.executemany_calls), 1)
+
     def test_workflow_default_and_configurable_table_input(self):
         workflow = (
             REPO_ROOT

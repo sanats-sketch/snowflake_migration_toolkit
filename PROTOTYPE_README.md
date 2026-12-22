@@ -2,6 +2,8 @@
 
 This small prototype extracts DDL for 1-3 source tables, saves reviewable SQL files, and can deploy those files to a configured Target account. It does not migrate data or complex objects.
 
+For the separate `CUSTOMERS` and `ORDERS` data migration prototype, see [PROTOTYPE_DATA_MIGRATION_README.md](PROTOTYPE_DATA_MIGRATION_README.md).
+
 ## GitHub configuration
 
 Reuse these repository variables:
