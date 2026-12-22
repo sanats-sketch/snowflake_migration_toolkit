@@ -198,13 +198,27 @@ def render_sql(path, database, schema):
     return sql
 
 
+def deployment_file_order(paths):
+    def sort_key(path):
+        name = path.stem.upper()
+        if name == "CUSTOMERS":
+            return (0, 0, name)
+        if name == "ORDERS":
+            return (0, 1, name)
+        sql = path.read_text(encoding="utf-8").upper()
+        if re.search(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:SECURE\s+)?VIEW\b", sql):
+            return (2, 0, name)
+        return (1, 0, name)
+
+    return sorted(paths, key=sort_key)
+
+
 def deploy_files(execute):
     config = require_env("TARGET")
     quote_identifier(config["database"])
     quote_identifier(config["schema"])
-    sql_files = sorted(
-        path for path in OUTPUT_DIR.glob("*.sql")
-        if path.is_file()
+    sql_files = deployment_file_order(
+        path for path in OUTPUT_DIR.glob("*.sql") if path.is_file()
     )
     if not sql_files:
         raise ValueError(f"No prototype SQL files found in {OUTPUT_DIR}")

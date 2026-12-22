@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import re
+import tempfile
 import unittest
 
 
@@ -98,6 +99,25 @@ class PrototypeTableMigrationTests(unittest.TestCase):
                 ["CUSTOMERS", "ORDERS"],
                 "DB",
                 "SCHEMA",
+            )
+
+    def test_deployment_order_deploys_base_tables_before_views(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, sql in (
+                ("ACTIVE_CUSTOMERS.sql", "CREATE VIEW ACTIVE_CUSTOMERS AS SELECT * FROM CUSTOMERS"),
+                ("ORDERS.sql", "CREATE TABLE IF NOT EXISTS ORDERS (ID NUMBER)"),
+                ("CUSTOMERS.sql", "CREATE TABLE IF NOT EXISTS CUSTOMERS (ID NUMBER)"),
+            ):
+                (root / name).write_text(sql, encoding="utf-8")
+
+            ordered = module.deployment_file_order(
+                path for path in root.glob("*.sql") if path.is_file()
+            )
+
+            self.assertEqual(
+                [path.name for path in ordered],
+                ["CUSTOMERS.sql", "ORDERS.sql", "ACTIVE_CUSTOMERS.sql"],
             )
 
 
