@@ -1,6 +1,7 @@
 # **❄️  Snowflake Migration Toolkit ❄️**
 
 For the simple table-only learning prototype, see [PROTOTYPE_README.md](PROTOTYPE_README.md).
+For the prototype workflow, configure the existing Source and Target variables, then enter 1-3 table names that actually exist in the configured Source schema (for example `SNOWFLAKE_LEARNING_DB.PRACTICE`). The prototype discovers Source tables before extraction and does not create sample tables.
 
 ### ***Automated "Lift-and-Shift" for Agile Data Engineering***
 

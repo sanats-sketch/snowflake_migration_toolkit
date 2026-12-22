@@ -12,9 +12,9 @@ on:
           - deploy
           - verify
       tables:
-        description: "1-3 comma-separated table names"
+        description: "Extract/verify: 1-3 existing comma-separated Source table names"
         required: true
-        default: "PROTOTYPE_CUSTOMERS,PROTOTYPE_ORDERS,PROTOTYPE_PRODUCTS"
+        default: ""
       confirm_deploy:
         description: "Required only for deploy: explicitly confirm Target execution"
         required: false

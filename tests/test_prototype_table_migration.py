@@ -41,6 +41,39 @@ class PrototypeTableMigrationTests(unittest.TestCase):
             self.assertIn("CREATE TABLE IF NOT EXISTS", sql)
             self.assertNotRegex(sql, r"\b(DROP|DELETE|TRUNCATE)\b")
 
+    def test_available_table_discovery(self):
+        class FakeCursor:
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+
+            def fetchall(self):
+                return [("ORDERS",), ("CUSTOMERS",)]
+
+        cursor = FakeCursor()
+        tables = module.discover_available_tables(
+            cursor, "SNOWFLAKE_LEARNING_DB", "PRACTICE"
+        )
+        self.assertEqual(tables, ["CUSTOMERS", "ORDERS"])
+        self.assertIn("INFORMATION_SCHEMA.TABLES", cursor.sql)
+        self.assertEqual(
+            cursor.params,
+            ("SNOWFLAKE_LEARNING_DB", "PRACTICE"),
+        )
+
+    def test_missing_table_error_lists_available_tables(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"Requested source table\(s\) not found in DB.SCHEMA: MISSING"
+            r".*Available tables: CUSTOMERS, ORDERS",
+        ):
+            module.validate_requested_tables(
+                ["MISSING"],
+                ["CUSTOMERS", "ORDERS"],
+                "DB",
+                "SCHEMA",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

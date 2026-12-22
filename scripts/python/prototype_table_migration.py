@@ -113,6 +113,35 @@ def parse_table_list(value):
     return tables
 
 
+def discover_available_tables(cursor, database, schema):
+    cursor.execute(
+        """
+        SELECT TABLE_NAME
+        FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_CATALOG = %s AND TABLE_SCHEMA = %s
+        """,
+        (database.upper(), schema.upper()),
+    )
+    tables = {
+        str(row[0])
+        for row in cursor.fetchall()
+        if row and row[0]
+    }
+    return sorted(tables, key=str.upper)
+
+
+def validate_requested_tables(table_names, available_tables, database, schema):
+    available_by_upper = {table.upper(): table for table in available_tables}
+    missing = [table for table in table_names if table.upper() not in available_by_upper]
+    if missing:
+        available_text = ", ".join(available_tables) if available_tables else "(none)"
+        raise ValueError(
+            f"Requested source table(s) not found in {database}.{schema}: "
+            f"{', '.join(missing)}. Available tables: {available_text}"
+        )
+    return [available_by_upper[table.upper()] for table in table_names]
+
+
 def extract_tables(table_names):
     config = require_env("SOURCE")
     quote_identifier(config["database"])
@@ -124,20 +153,36 @@ def extract_tables(table_names):
         cur.execute(
             f"USE SCHEMA {quote_identifier(config['database'])}.{quote_identifier(config['schema'])}"
         )
+        available_tables = discover_available_tables(
+            cur, config["database"], config["schema"]
+        )
+        resolved_tables = validate_requested_tables(
+            table_names,
+            available_tables,
+            config["database"],
+            config["schema"],
+        )
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         generated = []
-        for table in table_names:
-            cur.execute("SELECT GET_DDL('TABLE', %s)", (f'"{table}"',))
+        for requested_table, resolved_table in zip(table_names, resolved_tables):
+            qualified_table = ".".join(
+                quote_identifier(part)
+                for part in (config["database"], config["schema"], resolved_table)
+            )
+            cur.execute("SELECT GET_DDL('TABLE', %s)", (qualified_table,))
             row = cur.fetchone()
             if not row or not row[0]:
-                raise ValueError(f"Source table not found or DDL unavailable: {table}")
+                raise ValueError(
+                    f"Source table DDL unavailable: {requested_table} "
+                    f"in {config['database']}.{config['schema']}"
+                )
             ddl = clean_extracted_ddl(row[0], config["database"], config["schema"])
             content = (
                 "USE DATABASE {{ snowflake_database }};\n"
                 "USE SCHEMA {{ snowflake_schema }};\n\n"
                 f"{ddl.rstrip()};\n"
             )
-            path = OUTPUT_DIR / f"{table.upper()}.sql"
+            path = OUTPUT_DIR / f"{requested_table.upper()}.sql"
             path.write_text(content, encoding="utf-8")
             generated.append(path)
             print(f"Generated {path.relative_to(REPO_ROOT)}")

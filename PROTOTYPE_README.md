@@ -14,13 +14,14 @@ Reuse `SOURCE_PASSWORD` and `TARGET_PASSWORD` secrets.
 ## Execute in GitHub Actions
 
 1. Open **Actions** and select **5. Prototype Table Migration**.
-2. Choose `extract`, enter 1-3 source table names, and run.
+2. Choose `extract`, enter 1-3 actual table names that exist in the configured Source database/schema (for example, tables in `SNOWFLAKE_LEARNING_DB.PRACTICE`), and run.
 3. Review the generated `prototype_ddl/*.sql` files.
 4. Choose `deploy`, leave `confirm_deploy=false`, and run the local review/dry-run step.
 5. After review, choose `deploy` again and set `confirm_deploy=true`.
 6. Choose `verify` and enter the same table names.
 
 The deploy workflow prints rendered SQL but never prints passwords. `confirm_deploy=true` is still a manual approval for live Target execution.
+The extraction step first discovers tables in `SOURCE_DATABASE_1.SOURCE_SCHEMA_1` using `INFORMATION_SCHEMA.TABLES`. It will not create Source tables or run `GET_DDL` for a requested name unless that name is present in the discovery result; missing names produce an error that lists available tables.
 
 ## Local checks
 
@@ -53,13 +54,13 @@ These commands connect to Snowflake and require credentials.
 
 ## Sample files
 
-`prototype_ddl/samples/` contains simple examples for 3 beginner tables:
+`prototype_ddl/samples/` contains optional, local examples for 3 beginner tables:
 
 - `PROTOTYPE_CUSTOMERS.sql`
 - `PROTOTYPE_ORDERS.sql`
 - `PROTOTYPE_PRODUCTS.sql`
 
-Copy or adapt reviewed files into `prototype_ddl/*.sql` only after confirming their target names and structure. They use `CREATE TABLE IF NOT EXISTS` and do not overwrite existing tables.
+These names are examples only and are not assumed to exist in Source. The extraction flow does not use or create these sample tables. Copy or adapt reviewed files into `prototype_ddl/*.sql` only after confirming their target names and structure. They use `CREATE TABLE IF NOT EXISTS` and do not overwrite existing tables.
 
 ## Expected output
 
